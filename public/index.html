@@ -104,9 +104,15 @@
           <select id="algorithm-select" class="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal normal-case text-slate-800 focus:border-[#fb015b] focus:outline-none dark:border-white/10 dark:bg-[#0f1320] dark:text-slate-100">
             <option value="RS256" selected>RS256</option>
             <option value="ES256">ES256</option>
+            <option value="ML-DSA-44">ML-DSA-44 (post-quantum)</option>
           </select>
         </label>
       </div>
+      <p id="alg-note" class="-mt-2 mb-4 hidden max-w-2xl text-sm text-slate-500 dark:text-slate-400">
+        ML-DSA-44 is a post-quantum signature algorithm (FIPS 204, used in JWTs per RFC 9964).
+        Its signatures are large: tokens are about 3.6&nbsp;KB, versus about 0.4&nbsp;KB for ES256.
+        Some servers limit request headers to 8&nbsp;KB.
+      </p>
 
       <button id="protectedPayload" class="mb-4 rounded-md border border-[#fb015b]/40 bg-[#fb015b]/10 px-3 py-1.5 text-sm text-[#c40b51] hover:bg-[#fb015b]/20 dark:text-[#ff7eb0]">
         Set payload to access the protected area
@@ -116,7 +122,7 @@
         <!-- Encoded (spans the full height of the stacked header + payload column) -->
         <div id="panel-encoded" class="min-w-0 lg:flex lg:flex-col">
           <div class="mb-2 flex items-center justify-between gap-2">
-            <h3 class="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">Encoded <span class="font-normal normal-case text-slate-400 dark:text-slate-500">paste a token here</span></h3>
+            <h3 class="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">Encoded <span class="font-normal normal-case text-slate-400 dark:text-slate-500">paste a token here</span> <span id="token-size" class="font-normal normal-case tracking-normal text-slate-400 dark:text-slate-500"></span></h3>
             <button type="button" class="copy-editor shrink-0 rounded border border-slate-200 bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white" data-editor="token" aria-label="Copy encoded token">Copy</button>
           </div>
           <div class="overflow-hidden rounded-lg border border-slate-200 lg:flex-1 dark:border-white/10"><textarea id="token"></textarea></div>
@@ -464,7 +470,13 @@
       tsTooltip.style.top = top + 'px';
     });
 
+    function updateSize(token) {
+      document.getElementById('token-size').textContent =
+        token ? '\u00b7 ' + token.length.toLocaleString() + ' bytes' : '';
+    }
+
     function updateCurl(token) {
+      updateSize(token);
       document.getElementById('curl').textContent =
         'curl -H "Authorization: Bearer ' + token + '" https://demo.scitokens.org/protected';
     }
@@ -510,14 +522,14 @@
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ header: header, payload: payload, algorithm: alg() })
         });
-        if (!res.ok) throw new Error('issue failed');
+        if (!res.ok) throw new Error((await res.text()) || 'Unable to issue token');
         var token = await res.text();
         suppress = true; tokenEditor.setValue(token); suppress = false;
         decodeIntoEditors();
         updateCurl(token);
         verify();
       } catch (e) {
-        setSignature(false, 'Unable to issue token');
+        setSignature(false, e.message || 'Unable to issue token');
       }
     }
 
@@ -535,7 +547,14 @@
       updateCurl(tokenEditor.getValue().replace(/\s/g, ''));
       verify();
     });
-    document.getElementById('algorithm-select').addEventListener('change', issue);
+    function updateAlgNote() {
+      document.getElementById('alg-note').classList.toggle('hidden', alg().indexOf('ML-DSA') !== 0);
+    }
+    document.getElementById('algorithm-select').addEventListener('change', function () {
+      updateAlgNote();
+      issue();
+    });
+    updateAlgNote();
     document.getElementById('protectedPayload').addEventListener('click', function () {
       suppress = true;
       payloadEditor.setValue(JSON.stringify(

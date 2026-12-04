@@ -122,3 +122,8 @@ node_modules/
 # Python Workers build artifacts (pywrangler)
 .venv-workers/
 python_modules/
+
+# Wheels deliberately vendored for the Worker (see pyproject.toml)
+!vendor/wheels/
+# pywrangler resolution output (regenerated on every sync, like uv.lock)
+pylock.toml

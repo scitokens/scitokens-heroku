@@ -4,15 +4,32 @@ version = "0.1.0"
 description = "SciTokens demo issuer/debugger backend (Cloudflare Python Worker)"
 requires-python = ">=3.12"
 dependencies = [
-    # cryptography is provided by the Pyodide runtime; scitokens + PyJWT are
-    # pure Python and get vendored with the Worker on deploy.
+    # scitokens + PyJWT are pure Python and get vendored with the Worker on
+    # deploy. ML-DSA (RFC 9964) needs cryptography>=48 built against
+    # OpenSSL 3.5+; see [tool.uv.sources] for where the Pyodide build comes from.
     "scitokens",
     "PyJWT",
-    "cryptography",
+    "cryptography>=48",
 ]
 
 [dependency-groups]
 dev = [
-    "workers-py",
+    "workers-py>=1.17",
     "workers-runtime-sdk",
 ]
+
+[tool.uv.sources]
+# No released Pyodide ships cryptography>=48 yet (Pyodide 314.0.x has 47.0.0,
+# which only enables ML-DSA on AWS-LC/BoringSSL).  This wheel is Pyodide's own
+# build of cryptography 50.0.2 from the pyodide-recipes release 314-20261118
+# (packages.tar.gz, sha256 a8d9ffa2...c9691 per its pyodide-lock.json),
+# statically linked against OpenSSL 3.6.2.  It targets the same
+# pyemscripten_2026_0 ABI as the Workers Python 3.14 runtime.  The marker keeps
+# native installs (dev_server.py, `uv run`) on PyPI's cryptography.
+# Drop this once the Workers Python index ships cryptography>=48.
+cryptography = { path = "vendor/wheels/cryptography-50.0.2-cp314-abi3-pyemscripten_2026_0_wasm32.whl", marker = "sys_platform == 'emscripten'" }
+# ML-DSA support from scitokens/scitokens#236 (not yet released): a wheel built
+# from djw8605/scitokens@f038841 (branch ml-dsa-support), with a local version
+# tag so it is never mistaken for PyPI's 1.9.7.  Replace with a plain
+# "scitokens>=<release>" requirement once a release contains ML-DSA.
+scitokens = { path = "vendor/wheels/scitokens-1.9.7+mldsa.f038841-py3-none-any.whl" }

@@ -15,7 +15,7 @@
  */
 
 import { createPublicKey } from "node:crypto";
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,6 +26,11 @@ const ISSUER = "https://demo.scitokens.org";
 // public by definition — this is the exact material /oauth2/certs publishes.
 const RSA_PUBLIC_PEM = join(ROOT, "public.pem");
 const EC_PUBLIC_PEM = join(ROOT, "ec_public.pem");
+// Public half of the optional MLDSA44_PRIVATE_KEY secret, as an RFC 9964 AKP
+// JWK (what `scitokens-admin-create-key --jwks-public` writes). Kept as a JWK
+// rather than a PEM because Node 22 (used in CI) cannot parse ML-DSA keys.
+const MLDSA44_PUBLIC_JWK = join(ROOT, "mldsa44_public.jwk");
+const MLDSA44_PUB_BYTES = 1312;
 
 /**
  * src/tokens.py builds the JWKS with `base64.urlsafe_b64encode(...)`, which
@@ -39,6 +44,34 @@ function pad(b64url) {
 
 function jwk(pemPath) {
   return createPublicKey(readFileSync(pemPath)).export({ format: "jwk" });
+}
+
+/**
+ * The AKP entry for the ML-DSA-44 key, normalised to exactly the members we
+ * publish. The scitokens library parses AKP keys strictly: `alg` is required,
+ * `priv` is rejected and `pub` must be exactly 1312 bytes for ML-DSA-44, so
+ * check the same here rather than ship a JWKS that verifiers refuse.
+ */
+function mldsa44() {
+  if (!existsSync(MLDSA44_PUBLIC_JWK)) return [];
+  let key = JSON.parse(readFileSync(MLDSA44_PUBLIC_JWK, "utf8"));
+  if (Array.isArray(key.keys)) {
+    if (key.keys.length !== 1) throw new Error("mldsa44_public.jwk: expected exactly one key");
+    key = key.keys[0];
+  }
+  if (key.kty !== "AKP" || key.alg !== "ML-DSA-44") {
+    throw new Error("mldsa44_public.jwk: expected kty AKP and alg ML-DSA-44");
+  }
+  if ("priv" in key) throw new Error("mldsa44_public.jwk contains a private key (priv)");
+  if (typeof key.pub !== "string" || !/^[A-Za-z0-9_-]+$/.test(key.pub)) {
+    throw new Error("mldsa44_public.jwk: pub must be unpadded base64url");
+  }
+  const length = Buffer.from(key.pub, "base64url").length;
+  if (length !== MLDSA44_PUB_BYTES) {
+    throw new Error(`mldsa44_public.jwk: pub is ${length} bytes, expected ${MLDSA44_PUB_BYTES}`);
+  }
+  // Same kid as KEY_IDS in src/tokens.py, whatever the generator chose.
+  return [{ kty: "AKP", alg: "ML-DSA-44", use: "sig", kid: "key-mldsa44", pub: key.pub }];
 }
 
 function jwks() {
@@ -62,6 +95,7 @@ function jwks() {
         use: "sig",
         kid: "key-es256",
       },
+      ...mldsa44(),
     ],
   };
 }

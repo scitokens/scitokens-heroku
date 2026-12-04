@@ -6,6 +6,10 @@ Workers (Pyodide) runtime is that verification passes the issuer public key
 directly to ``SciToken.deserialize(..., public_key=...)`` instead of letting the
 library fetch the issuer JWKS over the network (the runtime has no synchronous
 sockets, and the library's on-disk key cache is unavailable).
+
+Keys are passed around as a ``{algorithm: PEM}`` mapping (see ``KEY_IDS``).
+RS256 and ES256 are always present; ML-DSA-44 (RFC 9964, post-quantum) is
+present only when its private key is configured.
 """
 
 import base64
@@ -21,7 +25,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 ISSUER = "https://demo.scitokens.org"
 DEFAULT_AUDIENCE = "https://demo.scitokens.org"
 
-KEY_IDS = {"RS256": "key-rs256", "ES256": "key-es256"}
+KEY_IDS = {"RS256": "key-rs256", "ES256": "key-es256", "ML-DSA-44": "key-mldsa44"}
+
+
+class AlgorithmUnavailable(ValueError):
+    """The requested algorithm is known but has no signing key configured."""
+
+
+def _b64url(data):
+    """Unpadded base64url, as RFC 7515 requires for new JWK members."""
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
 def _load_private(pem):
@@ -31,20 +44,23 @@ def _load_private(pem):
     return serialization.load_pem_private_key(pem, password=None, backend=default_backend())
 
 
-def _private_for(algorithm, rsa_pem, ec_pem):
-    if algorithm == "ES256":
-        return _load_private(ec_pem), KEY_IDS["ES256"]
-    return _load_private(rsa_pem), KEY_IDS["RS256"]
+def _private_for(algorithm, keys):
+    pem = keys.get(algorithm)
+    if pem is None:
+        raise AlgorithmUnavailable("%s signing is not configured on this server" % algorithm)
+    return _load_private(pem), KEY_IDS[algorithm]
 
 
-def issue_token(payload, algorithm, rsa_pem, ec_pem):
+def issue_token(payload, algorithm, keys):
     """Sign and serialize a SciToken.  Returns the compact token as ``str``.
 
-    Mirrors ``issueToken`` from the original ``app.py``.
+    Mirrors ``issueToken`` from the original ``app.py``.  Unknown algorithm
+    names fall back to RS256, as before; a known algorithm without a key raises
+    :class:`AlgorithmUnavailable`.
     """
     if algorithm not in KEY_IDS:
         algorithm = "RS256"
-    private_key, key_id = _private_for(algorithm, rsa_pem, ec_pem)
+    private_key, key_id = _private_for(algorithm, keys)
 
     token = scitokens.SciToken(key=private_key, algorithm=algorithm, key_id=key_id)
     for key, value in (payload or {}).items():
@@ -75,32 +91,36 @@ def _decode_segment(segment):
     return json.loads(base64.urlsafe_b64decode(segment + padding))
 
 
-def _public_pem_for_token(serialized, rsa_pem, ec_pem):
+def _public_pem_for_token(serialized, keys):
     """Pick the local public key matching the token header's algorithm."""
     header = _decode_segment(serialized.split(".")[0])
     algorithm = header.get("alg", "RS256")
-    private_key, _ = _private_for(algorithm, rsa_pem, ec_pem)
+    if algorithm not in KEY_IDS:
+        # Keep the old behaviour: verify against the RSA key, which fails with
+        # the library's own error for a foreign algorithm.
+        algorithm = "RS256"
+    private_key, _ = _private_for(algorithm, keys)
     return private_key.public_key().public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
 
 
-def verify_token(serialized, rsa_pem, ec_pem, audience=DEFAULT_AUDIENCE):
+def verify_token(serialized, keys, audience=DEFAULT_AUDIENCE):
     """Deserialize/verify a token with the local public key.
 
     Returns the validated :class:`scitokens.SciToken`.  Raises on failure.
     """
-    public_key = _public_pem_for_token(serialized, rsa_pem, ec_pem)
+    public_key = _public_pem_for_token(serialized, keys)
     return scitokens.SciToken.deserialize(serialized, public_key=public_key, audience=audience)
 
 
-def enforce(serialized, audience, scope, issuers, rsa_pem, ec_pem):
+def enforce(serialized, audience, scope, issuers, keys):
     """Authorize a token against a scope, mirroring ``scitokens_protect.protect``.
 
     Returns ``(token, None)`` on success or ``(None, failure_message)``.
     """
-    token = verify_token(serialized, rsa_pem, ec_pem, audience=audience)
+    token = verify_token(serialized, keys, audience=audience)
     if not isinstance(issuers, list):
         issuers = [issuers]
     authz, path = scope.split(":")
@@ -117,11 +137,19 @@ def _string_from_long(value):
     return base64.urlsafe_b64encode(cryptography.utils.int_to_bytes(value)).decode("ascii")
 
 
-def jwks(rsa_pem, ec_pem):
-    """Build the JWKS document, mirroring the ``/oauth2/certs`` route."""
+def mldsa_jwk(public_key, algorithm="ML-DSA-44"):
+    """RFC 9964 ``AKP`` JWK for an ML-DSA public key (never carries ``priv``)."""
+    raw = public_key.public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    return {"kty": "AKP", "alg": algorithm, "use": "sig", "kid": KEY_IDS[algorithm], "pub": _b64url(raw)}
+
+
+def jwks(signing_keys):
+    """Build the JWKS document, mirroring the static ``/oauth2/certs`` file."""
     keys = []
 
-    rsa_numbers = _load_private(rsa_pem).public_key().public_numbers()
+    rsa_numbers = _load_private(signing_keys["RS256"]).public_key().public_numbers()
     keys.append(
         {
             "alg": "RS256",
@@ -133,7 +161,7 @@ def jwks(rsa_pem, ec_pem):
         }
     )
 
-    ec_numbers = _load_private(ec_pem).public_key().public_numbers()
+    ec_numbers = _load_private(signing_keys["ES256"]).public_key().public_numbers()
     keys.append(
         {
             "alg": "ES256",
@@ -144,5 +172,8 @@ def jwks(rsa_pem, ec_pem):
             "kid": "key-es256",
         }
     )
+
+    if signing_keys.get("ML-DSA-44") is not None:
+        keys.append(mldsa_jwk(_load_private(signing_keys["ML-DSA-44"]).public_key()))
 
     return {"keys": keys}

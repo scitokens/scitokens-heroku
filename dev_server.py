@@ -23,8 +23,13 @@ import tokens  # noqa: E402
 PUBLIC = os.path.join(os.path.dirname(__file__), "public")
 ISSUER = "https://demo.scitokens.org"
 
-RSA_PEM = open("private.pem", "rb").read()
-EC_PEM = open("ec_private.pem", "rb").read()
+KEYS = {
+    "RS256": open("private.pem", "rb").read(),
+    "ES256": open("ec_private.pem", "rb").read(),
+}
+# Optional ML-DSA-44 key (seed-only PKCS#8 PEM, gitignored like the others).
+if os.path.exists("mldsa44_private.pem"):
+    KEYS["ML-DSA-44"] = open("mldsa44_private.pem", "rb").read()
 
 CONTENT_TYPES = {
     ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png",
@@ -79,9 +84,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/issue":
-            self._send(tokens.issue_token({}, "RS256", RSA_PEM, EC_PEM))
+            self._send(tokens.issue_token({}, "RS256", KEYS))
         elif path == "/oauth2/certs":
-            self._json(tokens.jwks(RSA_PEM, EC_PEM))
+            self._json(tokens.jwks(KEYS))
         elif path == "/protected":
             self._protected("read:/protected")
         else:
@@ -92,13 +97,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/issue":
             try:
                 data = json.loads(self._body())
-                self._send(tokens.issue_token(data.get("payload", {}), data.get("algorithm", "RS256"), RSA_PEM, EC_PEM))
+                self._send(tokens.issue_token(data.get("payload", {}), data.get("algorithm", "RS256"), KEYS))
+            except tokens.AlgorithmUnavailable as exc:
+                self._send(str(exc), 400)
             except Exception:
                 self._send("", 400)
         elif path == "/verify":
             try:
                 token = json.loads(self._body())["token"]
-                tokens.verify_token(token, RSA_PEM, EC_PEM)
+                tokens.verify_token(token, KEYS)
                 self._json({"Success": True, "Error": "Signature Verified"})
             except Exception as exc:
                 self._json({"Success": False, "Error": str(exc)})
@@ -119,15 +126,15 @@ class Handler(BaseHTTPRequestHandler):
             return form.get(k, [None])[0]
 
         if g("grant_type") == "refresh_token":
-            refresh = tokens.verify_token(g("refresh_token"), RSA_PEM, EC_PEM)
+            refresh = tokens.verify_token(g("refresh_token"), KEYS)
             scope = g("scope") or refresh["orig_scope"]
             aud = g("audience") or refresh["orig_aud"]
             sub = refresh.get("sub", str(uuid.uuid4()))
         else:
             scope, aud, sub = "read:/protected", ISSUER, g("device_code") or "demo"
-        access = tokens.issue_token({"scope": scope, "aud": aud, "sub": sub}, "ES256", RSA_PEM, EC_PEM)
+        access = tokens.issue_token({"scope": scope, "aud": aud, "sub": sub}, "ES256", KEYS)
         refresh = tokens.issue_token({"scope": "refresh", "orig_scope": scope, "orig_aud": aud,
-                                      "sub": sub, "exp": int(time.time()) + 31 * 86400}, "ES256", RSA_PEM, EC_PEM)
+                                      "sub": sub, "exp": int(time.time()) + 31 * 86400}, "ES256", KEYS)
         self._json({"access_token": access, "expires_in": 1200, "token_type": "Bearer", "refresh_token": refresh})
 
     def _protected(self, scope):
@@ -135,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
         if not auth or len(auth.split()) != 2:
             self._send("No Authentication Header", 401, headers={"WWW-Authenticate": "Bearer"})
             return
-        token, failure = tokens.enforce(auth.split()[1], ISSUER, scope, [ISSUER], RSA_PEM, EC_PEM)
+        token, failure = tokens.enforce(auth.split()[1], ISSUER, scope, [ISSUER], KEYS)
         if token is None:
             self._send("Validation incorrect: %s" % failure, 403)
         else:

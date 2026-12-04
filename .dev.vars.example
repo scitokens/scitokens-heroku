@@ -2,5 +2,7 @@
 # Values are base64-encoded PEM private keys (same convention as the old app):
 #   PRIVATE_KEY=$(base64 -i private.pem)
 #   EC_PRIVATE_KEY=$(base64 -i ec_private.pem)
+#   MLDSA44_PRIVATE_KEY=$(base64 -i mldsa44_private.pem)   (optional)
 PRIVATE_KEY="base64-encoded-RSA-PEM-here"
 EC_PRIVATE_KEY="base64-encoded-EC-PEM-here"
+MLDSA44_PRIVATE_KEY="base64-encoded-ML-DSA-44-PEM-here"
