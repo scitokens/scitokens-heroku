@@ -90,7 +90,16 @@ class Default(WorkerEntrypoint):
     # --- keys -----------------------------------------------------------------
 
     def _keys(self):
-        return _decode_key(self.env.PRIVATE_KEY), _decode_key(self.env.EC_PRIVATE_KEY)
+        """``{algorithm: PEM}`` for every signing key this deployment has."""
+        keys = {
+            "RS256": _decode_key(self.env.PRIVATE_KEY),
+            "ES256": _decode_key(self.env.EC_PRIVATE_KEY),
+        }
+        # Optional: ML-DSA-44 (RFC 9964) is offered only once its secret is set.
+        mldsa = getattr(self.env, "MLDSA44_PRIVATE_KEY", None)
+        if mldsa:
+            keys["ML-DSA-44"] = _decode_key(mldsa)
+        return keys
 
     # --- token issuing / verification ----------------------------------------
 
@@ -104,8 +113,10 @@ class Default(WorkerEntrypoint):
                 algorithm = data.get("algorithm", "RS256")
             except (ValueError, TypeError):
                 return _response("", status=400)
-        rsa_pem, ec_pem = self._keys()
-        return _response(tokens.issue_token(payload, algorithm, rsa_pem, ec_pem))
+        try:
+            return _response(tokens.issue_token(payload, algorithm, self._keys()))
+        except tokens.AlgorithmUnavailable as exc:
+            return _response(str(exc), status=400)
 
     async def _verify(self, request):
         try:
@@ -113,9 +124,8 @@ class Default(WorkerEntrypoint):
             token = data["token"]
         except (ValueError, KeyError, TypeError):
             return _json({"Success": False, "Error": "Invalid request"}, status=400)
-        rsa_pem, ec_pem = self._keys()
         try:
-            tokens.verify_token(token, rsa_pem, ec_pem)
+            tokens.verify_token(token, self._keys())
             return _json({"Success": True, "Error": "Signature Verified"})
         except Exception as exc:
             return _json({"Success": False, "Error": str(exc)})
@@ -154,11 +164,11 @@ class Default(WorkerEntrypoint):
             return values[0] if values else None
 
         grant_type = field("grant_type")
-        rsa_pem, ec_pem = self._keys()
+        keys = self._keys()
 
         if grant_type == "refresh_token":
             current_refresh = field("refresh_token")
-            refresh_obj = tokens.verify_token(current_refresh, rsa_pem, ec_pem)
+            refresh_obj = tokens.verify_token(current_refresh, keys)
             new_scope = field("scope") or refresh_obj["orig_scope"]
             new_aud = field("audience") or refresh_obj["orig_aud"]
             new_sub = refresh_obj.get("sub", str(uuid.uuid4()))
@@ -169,7 +179,7 @@ class Default(WorkerEntrypoint):
             new_sub = field("device_code") or DEMO_DEVICE_CODE
 
         access_token = tokens.issue_token(
-            {"scope": new_scope, "aud": new_aud, "sub": new_sub}, "ES256", rsa_pem, ec_pem
+            {"scope": new_scope, "aud": new_aud, "sub": new_sub}, "ES256", keys
         )
         refresh_token = tokens.issue_token(
             {
@@ -180,8 +190,7 @@ class Default(WorkerEntrypoint):
                 "exp": int(time.time()) + 31 * 86400,
             },
             "ES256",
-            rsa_pem,
-            ec_pem,
+            keys,
         )
         return _json(
             {
@@ -213,10 +222,9 @@ class Default(WorkerEntrypoint):
         serialized, err = self._bearer(request)
         if err:
             return err
-        rsa_pem, ec_pem = self._keys()
         try:
             token, failure = tokens.enforce(
-                serialized, ISSUER, "read:/protected", [ISSUER, "https://cilogon.org"], rsa_pem, ec_pem
+                serialized, ISSUER, "read:/protected", [ISSUER, "https://cilogon.org"], self._keys()
             )
         except Exception as exc:
             return _response(
@@ -230,9 +238,8 @@ class Default(WorkerEntrypoint):
         serialized, err = self._bearer(request)
         if err:
             return err
-        rsa_pem, ec_pem = self._keys()
         try:
-            token, failure = tokens.enforce(serialized, ISSUER, "read:/secret", [ISSUER], rsa_pem, ec_pem)
+            token, failure = tokens.enforce(serialized, ISSUER, "read:/secret", [ISSUER], self._keys())
         except Exception as exc:
             return _response(
                 "Unable to deserialize: %s" % exc, status=401, extra_headers={"WWW-Authenticate": "Bearer"}

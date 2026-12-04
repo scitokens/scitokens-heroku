@@ -2,8 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "scitokens-demo",
   "main": "src/entry.py",
-  "compatibility_date": "2025-11-02",
-  "compatibility_flags": ["python_workers", "python_dedicated_snapshot"],
+  "compatibility_date": "2026-09-08",
+  "compatibility_flags": ["python_workers", "python_workers_20260610", "python_dedicated_snapshot"],
 
   // Static site (single index.html + device-code page) served by Workers
   // Static Assets. Non-asset paths fall through to the Python Worker, which
@@ -16,6 +16,11 @@
   // Secrets (set with `npx wrangler secret put <NAME>`):
   //   PRIVATE_KEY      base64-encoded RSA PEM private key (RS256)
   //   EC_PRIVATE_KEY   base64-encoded EC  PEM private key (ES256)
+  //   MLDSA44_PRIVATE_KEY  base64-encoded ML-DSA-44 seed-only PKCS#8 PEM
+  //                        (optional; enables ML-DSA-44 signing)
+  //
+  // python_workers_20260610 selects the Python 3.14 / Pyodide 314 runtime,
+  // which can load the vendored cryptography>=48 needed for ML-DSA.
 
   "observability": {
     "enabled": false,
