@@ -30,10 +30,18 @@ html.dark .CodeMirror { background: #0f1320; }
 #panel-header .CodeMirror,
 #panel-payload .CodeMirror { height: auto; }
 
-/* On lg+, the encoded panel is a flex column; let its editor fill the row height
-   so it spans both the (content-sized) header and payload rows on the right. */
+/* The encoded token can be several KB (an ML-DSA-44 token is about 3.6 KB), so
+   cap its editor and scroll inside it instead of letting it stretch the page. */
+#panel-encoded .CodeMirror-scroll { max-height: 20rem; }
+
+/* On lg+, the encoded panel is a flex column beside the header + payload column.
+   Take its editor out of the flow so the token's length never sets the row
+   height: the editor fills whatever height the right-hand column has (at least
+   16rem) and scrolls within it. */
 @media (min-width: 1024px) {
-  #panel-encoded .CodeMirror { height: 100%; }
+  #token-box { position: relative; min-height: 16rem; }
+  #token-box .CodeMirror { position: absolute; inset: 0; height: auto; }
+  #panel-encoded .CodeMirror-scroll { max-height: none; }
 }
 .panel-error .CodeMirror { box-shadow: 0 0 0 1px #ef4444 inset; }
 
